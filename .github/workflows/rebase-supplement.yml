@@ -1,0 +1,47 @@
+name: Rebase remaining checks
+on:
+  push:
+    branches: [ci/rebase-supplement-20261203]
+permissions:
+  contents: read
+jobs:
+  validate:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - pr: '3736'
+            source: 7ee034e1371cf99043e05cb08362d1c3e9e8a36c
+          - pr: '3737'
+            source: b7a7bf355d74d06dd143556be520d455970e2e37
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      SOURCE_SHA: ${{ matrix.source }}
+      GOMAXPROCS: '4'
+      GOMEMLIMIT: 4GiB
+      GOFLAGS: -p=4
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Prepare source
+        run: bash .github/rebase-supplement.sh prepare
+      - name: Lint and migrations
+        run: bash .github/rebase-supplement.sh lint
+      - name: Root tests
+        if: ${{ !cancelled() }}
+        run: bash .github/rebase-supplement.sh root
+      - name: Functional race and shuffle
+        if: ${{ !cancelled() && matrix.pr == '3736' }}
+        run: bash .github/rebase-supplement.sh functional
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: remaining-${{ matrix.pr }}
+          path: _artifacts/
+          if-no-files-found: error
