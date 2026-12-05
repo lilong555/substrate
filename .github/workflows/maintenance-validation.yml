@@ -1,0 +1,57 @@
+name: Maintenance validation
+on:
+  push:
+    branches: [ci/maintenance-20261205]
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - case: '3734'
+            ref: ci/preflight-3734-20261205
+            sha: 2834b97d03ce9c6e28c3efe097cac63e03fc2972
+          - case: '3736'
+            ref: ci/preflight-3736-20261205
+            sha: 90b4c2c1dd5ffe609c07c15eac0fc0d713ab4150
+          - case: baseline
+            ref: ci/maintenance-20261205
+            sha: 8c0c62e6cfe08367efc71fa330378253ff2b4fcb
+    env:
+      CASE: ${{ matrix.case }}
+      SOURCE_SHA: ${{ matrix.sha }}
+      SOURCE_REF: ${{ matrix.ref }}
+      GOMAXPROCS: '4'
+      GOMEMLIMIT: 4GiB
+      GOFLAGS: -p=4
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Prepare source
+        run: bash .github/maintenance-validation.sh prepare
+      - name: Focused regression tests
+        run: bash .github/maintenance-validation.sh focused
+      - name: Full race suite
+        if: ${{ !cancelled() && matrix.case != 'baseline' }}
+        run: bash .github/maintenance-validation.sh tests
+      - name: Root tests
+        if: ${{ !cancelled() && matrix.case != 'baseline' }}
+        run: bash .github/maintenance-validation.sh root
+      - name: Repository verifiers
+        if: ${{ !cancelled() && matrix.case != 'baseline' }}
+        run: bash .github/maintenance-validation.sh verify
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: substrate-${{ matrix.case }}-maintenance
+          path: _artifacts/
+          if-no-files-found: error
