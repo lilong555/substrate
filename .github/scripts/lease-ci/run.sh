@@ -16,6 +16,8 @@ case "$1" in
     ;;
   kvm)
     .github/scripts/upgrade-e2e/enable-kvm.sh
+    sudo udevadm settle --timeout=30
+    stat /dev/kvm
     [[ -c /dev/kvm && -r /dev/kvm && -w /dev/kvm ]]
     ;;
   nfs)
