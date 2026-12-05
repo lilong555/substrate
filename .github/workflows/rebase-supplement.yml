@@ -1,8 +1,6 @@
 name: Lease microVM comparison
 
 on:
-  push:
-    branches: [ci/lease-microvm-20261205]
   workflow_dispatch:
 
 permissions:
