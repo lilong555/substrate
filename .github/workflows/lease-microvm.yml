@@ -1,0 +1,132 @@
+name: Lease microVM comparison
+
+on:
+  push:
+    branches: [ci/lease-microvm-20261205]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lease-microvm-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  microvm:
+    name: microVM (${{ matrix.source }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+          - source: baseline
+            sha: 8c0c62e6cfe08367efc71fa330378253ff2b4fcb
+            tree: 1b6926aaf242837575dcb24d794f9866227a2808
+          - source: pr3734
+            sha: 2834b97d03ce9c6e28c3efe097cac63e03fc2972
+            tree: 37a204b13f244b6cf3afd450e1d8eae157747b94
+    defaults:
+      run:
+        shell: bash
+        working-directory: source
+    env:
+      SOURCE_SHA: ${{ matrix.sha }}
+      SOURCE_TREE: ${{ matrix.tree }}
+      ARTIFACTS: ${{ github.workspace }}/_artifacts
+      IP_FAMILY: ipv4
+      E2E_ATENET_DATAPLANE: envoy
+      ATE_ATENET_DATAPLANE: envoy
+      ATE_INSTALL_E2E_TUNING: "true"
+      ATE_CREDENTIAL_PROVIDER: '{"name":"k8s.io"}'
+      ATE_PREVIEW: ""
+      ATE_INGRESS_ALLOWED_SPIFFE_IDS: spiffe://cluster.local/ns/ate-e2e-router-client/sa/router-client
+      E2E_SANDBOX_CLASS: microvm
+      E2E_PARALLELISM: 8
+      E2E_TEST_PARALLELISM: 8
+      DOCKER_BUILD_FLAGS: --cache-from type=gha,scope=envoy-dataplane
+    steps:
+      - name: Checkout validation scripts
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          path: harness
+          sparse-checkout: .github/scripts/lease-ci
+          persist-credentials: false
+      - name: Checkout fixed source
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          repository: agent-substrate/substrate
+          ref: ${{ matrix.sha }}
+          path: source
+          persist-credentials: false
+      - name: Verify source identity
+        run: ../harness/.github/scripts/lease-ci/run.sh source
+      - name: Setup Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        with:
+          go-version-file: source/go.mod
+          cache: false
+      - name: Restore Go build cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: lease-e2e-${{ runner.os }}-${{ matrix.sha }}
+          restore-keys: |
+            lease-e2e-${{ runner.os }}-
+            e2e-go-${{ runner.os }}-
+      - name: Setup Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
+        with:
+          driver-opts: network=host
+          buildkitd-config-inline: |
+            [registry."localhost:5001"]
+              http = true
+      - name: Expose GitHub runtime to buildx
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
+        with:
+          script: |
+            for (const [key, value] of Object.entries(process.env)) {
+              if (key.startsWith('ACTIONS_')) core.exportVariable(key, value);
+            }
+      - name: Restore microVM assets
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: source/bin/microvm-assets
+          key: microvm-assets-${{ hashFiles('source/manifests/ate-install/sandboxconfig-microvm.yaml.tmpl') }}
+      - name: Enable KVM
+        run: ../harness/.github/scripts/lease-ci/run.sh kvm
+      - name: Create cluster
+        run: hack/create-kind-cluster.sh
+      - name: Install Agent Substrate
+        run: go run ./cmd/ate-setup --kind deploy ate-system
+      - name: Enable NFS
+        run: ../harness/.github/scripts/lease-ci/run.sh nfs
+      - name: Install CSI NFS driver
+        run: go run ./cmd/ate-setup --kind setup csi nfs
+      - name: Deploy demos
+        run: ../harness/.github/scripts/lease-ci/run.sh demos
+      - name: Trust local TLS origins
+        run: hack/setup-e2e-egress-tls-kind.sh
+      - name: Run microVM E2E with database diagnostics
+        run: ../harness/.github/scripts/lease-ci/run.sh tests
+      - name: Verify tests ran
+        if: always()
+        run: ../harness/.github/scripts/lease-ci/run.sh verify
+      - name: Summarize tests
+        if: always()
+        run: ../harness/.github/scripts/lease-ci/run.sh report
+      - name: Collect diagnostics
+        if: always()
+        run: ../harness/.github/scripts/lease-ci/run.sh diagnostics
+      - name: Upload evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: lease-microvm-${{ matrix.source }}
+          path: ${{ env.ARTIFACTS }}
+          if-no-files-found: error
+          retention-days: 14
