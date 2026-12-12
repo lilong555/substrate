@@ -1,0 +1,67 @@
+name: Actor execution identity after rebase
+on:
+  push:
+    branches: [validation/actor-identity-3736-20261212]
+permissions:
+  contents: read
+jobs:
+  regression:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: 3692ec1f7336843d7874a3ea61d5210fd10c6e7c
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Verify original patch content
+        run: |
+          git rev-parse HEAD
+          git diff --check HEAD^ HEAD
+          git diff -U0 HEAD^ HEAD | grep -E '^(diff --git|[+-])' | python3 -c 'import hashlib,sys; assert hashlib.sha256(sys.stdin.buffer.read()[:-1]).hexdigest()=="f98b7e80aaba62923de3eac0e20497a9e86673023ebc144626adcf063b4a2aae"'
+      - name: Run shuffled race tests for the actor lifecycle, crash reporting and restore
+        run: |
+          set -eo pipefail
+          go test -race -count=3 -shuffle=on -json ./cmd/ateapi/internal/functionaltest/... ./cmd/ateapi/internal/controlapi ./cmd/ateapi/internal/workerservice ./cmd/ateworker-gvisor ./cmd/ateworker-microvm ./internal/ateworker/register -run 'Test(.*[Cc]rash|WatchSandbox|SweepAfterDeath|ReadDeadFinal|EndActivation|.*[Rr]estore|.*[Cc]heckpoint|SuspendAndResumeActor_RequiredCapabilities)' > "$RUNNER_TEMP/cases.json" || { tail -100 "$RUNNER_TEMP/cases.json"; exit 1; }
+          python3 - <<'PY'
+          import json,os,collections
+          cases=collections.Counter()
+          for line in open(os.environ['RUNNER_TEMP']+'/cases.json'):
+              row=json.loads(line)
+              if row.get('Test') and row['Action']=='pass': cases[row['Test']]+=1
+          for test in ['AfterRecovery','RetriedAfterRecovery','AfterRunRetry','AfterRestoreRetry']:
+              assert cases['TestReportActorCrashed_'+test]==3
+          assert cases['TestSuspendAndResumeActor_RequiredCapabilities']==3
+          print('Passed test and subtest executions:',sum(cases.values()))
+          PY
+      - name: Exercise all functional tests
+        run: go test -race -count=1 ./cmd/ateapi/internal/functionaltest/...
+      - name: Compile the demo suite and vet affected packages
+        run: |
+          go test -race -c -o "$RUNNER_TEMP/demo.test" ./internal/e2e/suites/demo
+          go vet -race ./cmd/ateapi/internal/{functionaltest,controlapi,workerservice} ./cmd/ateworker-gvisor ./cmd/ateworker-microvm ./internal/ateworker/register ./internal/e2e/suites/demo
+          git diff --exit-code
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: 3692ec1f7336843d7874a3ea61d5210fd10c6e7c
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Verify generated sources and formatting
+        run: |
+          git rev-parse HEAD
+          hack/verify/codegen.sh
+          hack/verify/gofmt.sh
+          hack/verify/proto-fmt.sh
+          git diff --exit-code
