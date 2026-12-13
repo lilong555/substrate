@@ -28,7 +28,7 @@ cat traces/control.log
 test "$(grep -c 'retry changed the checkpoint descriptor' traces/control.log)" = 2
 grep 'PASS: TestSuspendActor_RetryAfterTemplateRecreation/same_fidelity' traces/control.log
 git -C ../fidelity diff HEAD^ HEAD -- cmd/ateapi/internal/controlapi/workflow_suspend.go | git apply
-git diff -- cmd/ateapi/internal/controlapi > traces/4076.patch
+git diff --abbrev=9 -- cmd/ateapi/internal/controlapi > traces/4076.patch
 echo 'e88782eb0399855fc2610788446cbcd704c74e63476f8caa93180017b554d872  traces/4076.patch' | sha256sum -c -
 go test -race -count=3 -shuffle=on -v ./cmd/ateapi/internal/controlapi -run '^Test(SuspendActor.*|ResumeActor_AteletWireRequest|ValidateAssignedWorker_RuntimeFallback)$' | tee traces/patched.log
 test "$(grep -c 'PASS: TestSuspendActor_RetryAfterTemplateRecreation/' traces/patched.log)" = 9
