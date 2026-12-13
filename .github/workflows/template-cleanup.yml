@@ -1,0 +1,50 @@
+# Copyright 2026 The Agent Substrate Authors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+name: Template cleanup with resource replacement and suspend retry
+on:
+  push:
+    branches: [validation/template-cleanup-20261213]
+permissions:
+  contents: read
+jobs:
+  validation:
+    if: github.repository == 'lilong555/substrate'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+    - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+      with:
+        persist-credentials: false
+        fetch-depth: 3
+    - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+      with:
+        path: checked-fidelity
+        ref: 1a49be7037903c5725d1a9810f506782bbf2e9ea
+        fetch-depth: 2
+        persist-credentials: false
+    - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+      with:
+        go-version-file: go.mod
+        cache: false
+    - name: Template cleanup and snapshot fidelity
+      env:
+        EXPECTED: 61ba89c64cec68268c4997a19448b161d32f2cb9
+      run: validation/check.sh
+    - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      if: always()
+      with:
+        name: cleanup-tests
+        path: traces/
+        if-no-files-found: error
