@@ -1,0 +1,49 @@
+# Copyright 2026 The Agent Substrate Authors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+name: Observe resume fidelity and suspend retries
+on:
+  push:
+    branches: [validation/fidelity-observation-20261213]
+permissions:
+  contents: read
+jobs:
+  check:
+    if: github.repository == 'lilong555/substrate'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+    - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+      with:
+        persist-credentials: false
+        path: main
+    - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+      with:
+        persist-credentials: false
+        ref: ac0924a8cbbbb62ff1657cd1672f9cc3553bb459
+        fetch-depth: 2
+        path: fidelity
+    - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+      with:
+        go-version-file: main/go.mod
+        cache: false
+    - name: Observe resume calls and check both suspend retry directions
+      working-directory: main
+      run: validation/verify.sh
+    - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      if: always()
+      with:
+        name: fidelity
+        path: main/traces/
+        if-no-files-found: warn
