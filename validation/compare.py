@@ -37,10 +37,11 @@ def sample(lane,worker,count):
     passed=p.stdout.count('--- PASS: TestCallRidesThroughPluginRestart')
     failed=p.stdout.count('--- FAIL: TestCallRidesThroughPluginRestart')
     matches=sum('CleanupSnapshot across a plugin restart' in x and 'Unavailable' in x and 'no such file or directory' in x for x in p.stdout.splitlines())
-    if 'WARNING: DATA RACE' in p.stdout or failed!=matches or passed+failed!=count or p.returncode!=int(failed>0):
+    eof=sum('CleanupSnapshot across a plugin restart' in x and 'Unavailable' in x and 'error reading from server: EOF' in x for x in p.stdout.splitlines())
+    if 'WARNING: DATA RACE' in p.stdout or failed!=matches+eof or passed+failed!=count or p.returncode!=int(failed>0):
         print(p.stdout[-1900:],flush=True)
         raise RuntimeError('unexpected test outcome')
-    return (passed,failed)
+    return (passed,matches,eof)
 def compare(prefix,count):
     for lane,contents in [('main',original),('2565',fixed)]:
         target.write_bytes(contents)
@@ -48,13 +49,14 @@ def compare(prefix,count):
     target.write_bytes(original)
     with concurrent.futures.ThreadPoolExecutor(max_workers=16) as pool:
         tasks=[(prefix+arm,pool.submit(sample,prefix+arm,i,count)) for i in range(8) for arm in ['main','2565']]
-        totals=collections.defaultdict(lambda:[0,0])
+        totals=collections.defaultdict(lambda:[0,0,0])
         for arm,f in tasks:
-            ok,failed=f.result()
+            ok,enoent,eof=f.result()
             totals[arm][0]+=ok
-            totals[arm][1]+=failed
-    for arm,(passed,failed) in totals.items():
-        print(f"RESULT arm={arm} pass={passed} ENOENT={failed} total={passed+failed}",flush=True)
+            totals[arm][1]+=enoent
+            totals[arm][2]+=eof
+    for arm,(passed,enoent,eof) in totals.items():
+        print(f"RESULT arm={arm} pass={passed} ENOENT={enoent} EOF={eof} total={passed+enoent+eof}",flush=True)
         (traces/arm).unlink()
     return totals
 natural=compare("native-",100)
@@ -65,7 +67,8 @@ marker='ccb.cc.pickerWrapper.updatePicker(s.Picker)'
 assert v.count(marker)==1
 src.write_text(v.replace('"sync"','"sync"\n\t"time"',1).replace(marker,marker+'\n\tif s.ConnectivityState == connectivity.Ready { time.Sleep(5*time.Millisecond) }'))
 try:
-    diag=compare('delayed-ready-',5)
+    diag=compare('delayed-ready-',10)
 finally:
     src.write_text(v)
-assert natural['native-2565'][1]==0 and diag['delayed-ready-2565'][1]==0
+assert natural['native-2565']==[800,0,0] and diag['delayed-ready-2565']==[80,0,0]
+assert diag['delayed-ready-main'][1]>0
