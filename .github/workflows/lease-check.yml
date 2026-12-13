@@ -1,0 +1,152 @@
+name: Lease expiry and indexed cleanup
+on:
+  push:
+    branches: [validation/lease-expiry-3734-20261213]
+permissions:
+  contents: read
+jobs:
+  postgres:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 24
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: 5a2276ba4972468d03baeb9a08e1c498907fa80e
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Validate lease acquisition, cancellation and cleanup in PostgreSQL 18
+        run: |
+          set -euo pipefail
+          git rev-parse HEAD HEAD^
+          git diff --check HEAD^ HEAD
+          pkg=./cmd/ateapi/internal/store/atepg
+          go test -race -shuffle=on -count=3 -v -run '^Test(AcquireLease|CleanupExpiredLeases)' "$pkg" > "$RUNNER_TEMP/lease.log" || { tail -120 "$RUNNER_TEMP/lease.log"; exit 1; }
+          grep -E -- '--- PASS: Test(AcquireLease|CleanupExpiredLeases)|^ok' "$RUNNER_TEMP/lease.log"
+          go test -race -json -count=1 "$pkg" > "$RUNNER_TEMP/all.json" || { tail -100 "$RUNNER_TEMP/all.json"; exit 1; }
+          python3 - <<'PY'
+          import json, os, collections
+          results=collections.Counter()
+          for line in open(os.environ['RUNNER_TEMP']+'/all.json'):
+              row=json.loads(line)
+              if row.get("Test") and row["Action"] in ('pass','fail','skip'):
+                  results[row['Action']]+=1
+          print('PostgreSQL test executions:',results)
+          assert results['pass']>500
+          PY
+          go vet -race "$pkg"
+          git diff --exit-code
+      - name: Reproduce both expiry failures on the current main branch
+        run: |
+          set -euo pipefail
+          pkg=cmd/ateapi/internal/store/atepg
+          git show "HEAD^:$pkg/lease.go" > "$pkg/lease.go"
+          if go test -race -run '^TestAcquireLease_AfterLockWait$' -count=1 -v "./$pkg" > "$RUNNER_TEMP/base.log" 2>&1; then
+            cat "$RUNNER_TEMP/base.log"
+            exit 1
+          fi
+          grep -E 'returned an expired|second AcquireLease|FAIL:' "$RUNNER_TEMP/base.log"
+          test "$(grep -c 'AcquireLease returned an expired lease' "$RUNNER_TEMP/base.log")" = 2
+          test "$(grep -c 'second AcquireLease = <nil>' "$RUNNER_TEMP/base.log")" = 2
+          git restore "$pkg/lease.go"
+  cost:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 24
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: 5a2276ba4972468d03baeb9a08e1c498907fa80e
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Compare acquisition and release on the same database
+        run: |
+          set -euo pipefail
+          pkg=cmd/ateapi/internal/store/atepg
+          python3 - <<'PY'
+          import subprocess
+          from pathlib import Path
+          p=Path('cmd/ateapi/internal/store/atepg')
+          base=subprocess.check_output(['git','show',f'HEAD^:{p}/lease.go'],text=True)
+          start=base.index('func (p *Persistence) acquireLease(')
+          end=base.index('\n}',start)+2
+          acquire=base[start:end].replace(' acquireLease(', ' baselineAcquireLease(')
+          (p/'baseline_test.go').write_text('''package atepg
+          import (
+              "context"
+              "time"
+              "fmt"
+              "errors"
+              "log/slog"
+              "github.com/jackc/pgx/v5"
+          )
+          '''+acquire)
+          PY
+          cat > "$pkg/cost_test.go" <<'GO'
+          package atepg
+          import (
+              "context"
+              "fmt"
+              "sort"
+              "testing"
+              "time"
+              "github.com/google/uuid"
+          )
+
+          func TestCompareLeaseCost(t *testing.T) {
+              s:=setupPostgresPersistence(t)
+              ctx:=context.Background()
+              type acquire func(context.Context,string,string,time.Duration)(bool,error)
+              wal := func() int64 {
+                  var n int64
+                  if err:=s.pool.QueryRow(ctx,"SELECT pg_wal_lsn_diff(pg_current_wal_insert_lsn(),'0/0')::bigint").Scan(&n);err!=nil{t.Fatal(err)}
+                  return n
+              }
+              run:=func(method acquire,workers,total int) (float64,float64) {
+                  done:=make(chan error,workers)
+                  first:=wal()
+                  start:=time.Now()
+                  for worker:=0;worker<workers;worker++ {
+                      go func(worker int){
+                          key:=fmt.Sprintf("lease-key-%d",worker)
+                          for i:=0;i<total/workers;i++ {
+                              token:=uuid.NewString()
+                              ok,err:=method(ctx,key,token,defaultLeaseTTL)
+                              if err!=nil || !ok {done<-fmt.Errorf("acquire: %v %v",ok,err);return}
+                              if err=s.releaseLease(ctx,key,token);err!=nil {done<-err;return}
+                          }
+                          done<-nil
+                      }(worker)
+                  }
+                  for i:=0;i<workers;i++ {if err:=<-done;err!=nil{t.Fatal(err)}}
+                  elapsed:=time.Since(start)
+                  last:=wal()
+                  return float64(total)/elapsed.Seconds(), float64(last-first)/float64(total)
+              }
+              entries:=[]acquire{s.baselineAcquireLease,s.acquireLease}
+              for _,workers:=range []int{1,4} {
+                  for _,method:=range entries {run(method,workers,400)}
+                  var rates,bytes [2][]float64
+                  for pass:=0;pass<6;pass++ {
+                      for i:=0;i<2;i++ {
+                          version:=(pass+i)%2
+                          r,w:=run(entries[version],workers,2400)
+                          rates[version]=append(rates[version],r)
+                          bytes[version]=append(bytes[version],w)
+                      }
+                  }
+                  median:=func(rows []float64)float64{sort.Float64s(rows);return (rows[2]+rows[3])/2}
+                  for i,label:=range []string{"main","pr"} {
+                      t.Logf("workers=%d version=%s median_pairs_per_sec=%.1f median_WAL_bytes_per_pair=%.1f rates=%v",workers,label,median(rates[i]),median(bytes[i]),rates[i])
+                  }
+              }
+          }
+          GO
+          gofmt -w "$pkg/baseline_test.go" "$pkg/cost_test.go"
+          go test -v -count=1 -run '^TestCompareLeaseCost$' "./$pkg"
