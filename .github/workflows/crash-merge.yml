@@ -1,0 +1,71 @@
+name: Actor crash reporting on the proposed merge
+on:
+  push:
+    branches: [validation/activation-3736-1215]
+permissions:
+  contents: read
+jobs:
+  regression:
+    if: github.repository == 'lilong555/substrate'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: 4603a19e6efa9dcbbbf16516e126d01960e9d746
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Verify both parents of the proposed merge
+        run: |
+          git log -1 --format='%H %P'
+          test "$(git rev-parse HEAD^1)" = '87fda22a6f0c58525cb98b147dd883cf1f9d022d'
+          test "$(git rev-parse HEAD^2)" = '3692ec1f7336843d7874a3ea61d5210fd10c6e7c'
+          git diff --check HEAD^1 HEAD
+      - name: Run shuffled race tests for the actor lifecycle, crash reporting and restore
+        run: |
+          set -eo pipefail
+          go test -race -count=3 -shuffle=on -json ./cmd/ateapi/internal/functionaltest/... ./cmd/ateapi/internal/controlapi ./cmd/ateapi/internal/workerservice ./cmd/ateworker-gvisor ./cmd/ateworker-microvm ./internal/ateworker/register -run 'Test(.*[Cc]rash|WatchSandbox|SweepAfterDeath|ReadDeadFinal|EndActivation|.*[Rr]estore|.*[Cc]heckpoint|SuspendAndResumeActor_RequiredCapabilities)' > "$RUNNER_TEMP/cases.json" || { tail -100 "$RUNNER_TEMP/cases.json"; exit 1; }
+          python3 - <<'PY'
+          import json,os,collections
+          cases=collections.Counter()
+          for line in open(os.environ['RUNNER_TEMP']+'/cases.json'):
+              row=json.loads(line)
+              if row.get('Test') and row['Action']=='pass': cases[row['Test']]+=1
+          for test in ['AfterRecovery','RetriedAfterRecovery','AfterRunRetry','AfterRestoreRetry']:
+              assert cases['TestReportActorCrashed_'+test]==3
+          assert cases['TestWatchSandboxCrashWritesFinal']==3
+          print({k:v for k,v in cases.items() if k.startswith('TestReportActorCrashed_') or k=='TestWatchSandboxCrashWritesFinal'})
+          print('Passed test and subtest executions:',sum(cases.values()))
+          PY
+      - name: Exercise all functional tests
+        run: go test -race -count=1 ./cmd/ateapi/internal/functionaltest/...
+      - name: Compile the demo suite and vet affected packages
+        run: |
+          go test -race -c -o "$RUNNER_TEMP/demo.test" ./internal/e2e/suites/demo
+          go vet -race ./cmd/ateapi/internal/{functionaltest,controlapi,workerservice} ./cmd/ateworker-gvisor ./cmd/ateworker-microvm ./internal/ateworker/register ./internal/e2e/suites/demo
+          git diff --exit-code
+  verify:
+    if: github.repository == 'lilong555/substrate'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: 4603a19e6efa9dcbbbf16516e126d01960e9d746
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Verify generated sources and formatting
+        run: |
+          git rev-parse HEAD
+          hack/verify/codegen.sh
+          hack/verify/gofmt.sh
+          hack/verify/proto-fmt.sh
+          git diff --exit-code
