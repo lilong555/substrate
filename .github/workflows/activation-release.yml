@@ -1,0 +1,79 @@
+# Copyright 2026 The Agent Substrate Authors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+name: Actor crash reporting across v1.1.0 upgrade and rollback
+on:
+  push:
+    branches: [validation/activation-3736-v110-1215]
+permissions:
+  contents: read
+jobs:
+  upgrade:
+    if: github.repository == 'lilong555/substrate'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        sandbox: [gvisor, microvm]
+    env:
+      E2E_SANDBOX_CLASS: ${{ matrix.sandbox == 'microvm' && 'microvm' || '' }}
+      ATE_RECORD_DIR: ${{ github.workspace }}/ate-records
+      ATE_CREDENTIAL_PROVIDER: '{"name":"k8s.io"}'
+      ATE_INGRESS_ALLOWED_SPIFFE_IDS: spiffe://cluster.local/ns/ate-e2e-router-client/sa/router-client
+      ARTIFACTS: ${{ github.workspace }}/_artifacts
+    steps:
+    - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+      with:
+        path: plan
+        sparse-checkout: validation
+        persist-credentials: false
+    - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+      with:
+        path: new
+        ref: 0a49376ac4fa8c868e946bf321118b8d2eff8216
+        persist-credentials: false
+    - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+      with:
+        path: old
+        repository: agent-substrate/substrate
+        ref: 16a64bfcacc70d0c151d3a4be810fe87632f34a5
+        persist-credentials: false
+    - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+      with:
+        go-version-file: new/go.mod
+        cache: false
+    - name: Enable KVM
+      if: matrix.sandbox == 'microvm'
+      run: new/.github/scripts/upgrade-e2e/enable-kvm.sh
+    - name: Create cluster
+      working-directory: new
+      run: hack/create-kind-cluster.sh
+    - name: Install v1.1.0
+      working-directory: old
+      run: ../new/.github/scripts/upgrade-e2e/install-old.sh ${{ matrix.sandbox }}
+    - name: Check upgrade and rollback with real actors
+      working-directory: new
+      env:
+        E2E_ATE_SETUP_CONFIG: ${{ github.workspace }}/new.yaml
+        E2E_JUNIT_FILE: ${{ github.workspace }}/_artifacts/upgrade-${{ matrix.sandbox }}.xml
+        E2E_ALLOW_CONTROLLER_POOL_ROLL: '1'
+      run: ../plan/validation/roundtrip.sh
+    - name: Upload test results
+      if: always()
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      with:
+        name: v1.1.0-${{ matrix.sandbox }}
+        path: ${{ env.ARTIFACTS }}
+        if-no-files-found: warn
