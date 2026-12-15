@@ -1,0 +1,59 @@
+name: Actor execution identity on Ubuntu 26.04
+on:
+  push:
+    branches: [validation/activation-3736-verify-1215]
+permissions:
+  contents: read
+jobs:
+  python:
+    if: github.repository == 'lilong555/substrate'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          path: plan
+          sparse-checkout: validation
+          persist-credentials: false
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: 0a49376ac4fa8c868e946bf321118b8d2eff8216
+          path: source
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        with:
+          go-version-file: source/go.mod
+          cache: false
+      - name: Check commit and base
+        working-directory: source
+        run: ../plan/validation/check.sh
+      - name: Verify all seven benchmarking suites
+        working-directory: source
+        run: ../plan/validation/python.sh
+  lint:
+    if: github.repository == 'lilong555/substrate'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          path: plan
+          sparse-checkout: validation
+          persist-credentials: false
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: 0a49376ac4fa8c868e946bf321118b8d2eff8216
+          path: source
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        with:
+          go-version-file: source/go.mod
+          cache: false
+      - name: Check commit and base
+        working-directory: source
+        run: ../plan/validation/check.sh
+      - name: Run the pinned linter cold and repeat with the default timeout
+        working-directory: source
+        run: ../plan/validation/lint.sh
